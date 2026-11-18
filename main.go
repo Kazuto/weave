@@ -555,28 +555,7 @@ func runPR(args []string) {
 	fmt.Println(description)
 	fmt.Println(strings.Repeat("─", 60) + "\n")
 
-	// Determine if we can open in browser
-	canOpenBrowser := false
-	var prURL string
-	remoteURL, err := pr.GetRemoteURL(targetRemote)
-	if err == nil {
-		owner, repo, ok := pr.ParseGitHubRepo(remoteURL)
-		if ok {
-			// Detect fork owner for cross-fork PRs
-			var headOwner string
-			if targetRemote != "origin" {
-				originURL, originErr := pr.GetRemoteURL("origin")
-				if originErr == nil {
-					forkOwner, _, forkOk := pr.ParseGitHubRepo(originURL)
-					if forkOk {
-						headOwner = forkOwner
-					}
-				}
-			}
-			prURL = pr.BuildGitHubPRURL(owner, repo, baseBranch, currentBranch, description, headOwner)
-			canOpenBrowser = true
-		}
-	}
+	prURL, canOpenBrowser := githubPRURL(targetRemote, baseBranch, currentBranch, description)
 
 	if *autoOpen {
 		if canOpenBrowser {
@@ -625,6 +604,95 @@ func runPR(args []string) {
 	}
 }
 
+// githubPRURL builds the "New Pull Request" URL on the remote's GitHub repository.
+// It returns false if the remote isn't on GitHub.
+func githubPRURL(remote, base, head, description string) (string, bool) {
+	remoteURL, err := pr.GetRemoteURL(remote)
+	if err != nil {
+		return "", false
+	}
+
+	owner, repo, ok := pr.ParseGitHubRepo(remoteURL)
+	if !ok {
+		return "", false
+	}
+
+	// Detect fork owner for cross-fork PRs
+	var headOwner string
+	if remote != "origin" {
+		originURL, originErr := pr.GetRemoteURL("origin")
+		if originErr == nil {
+			forkOwner, _, forkOk := pr.ParseGitHubRepo(originURL)
+			if forkOk {
+				headOwner = forkOwner
+			}
+		}
+	}
+
+	return pr.BuildGitHubPRURL(owner, repo, base, head, description, headOwner), true
+}
+
+// offerCherrypickPR shows the description for the cherry-pick PR, then pushes the branch and opens
+// the PR creation page, or copies the description to the clipboard.
+func offerCherrypickPR(base, head, description string, auto bool) {
+	fmt.Println()
+	fmt.Println(ui.FormatHeader("PR description:"))
+	fmt.Println(strings.Repeat("─", 60))
+	fmt.Println(description)
+	fmt.Println(strings.Repeat("─", 60) + "\n")
+
+	const (
+		pushAndOpen = "Push and open in browser"
+		copyText    = "Copy to clipboard"
+		doNothing   = "Do nothing"
+	)
+
+	prURL, canOpenBrowser := githubPRURL("origin", base, head, description)
+
+	var choice string
+	switch {
+	case auto && canOpenBrowser:
+		choice = pushAndOpen
+	case auto:
+		choice = copyText
+	default:
+		options := []string{copyText, doNothing}
+		if canOpenBrowser {
+			options = append([]string{pushAndOpen}, options...)
+		}
+
+		var err error
+		choice, err = ui.Choose("What would you like to do?", options, "", false)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, ui.FormatError(err.Error()))
+			os.Exit(1)
+		}
+	}
+
+	switch choice {
+	case pushAndOpen:
+		if err := cherrypick.PushBranch(head); err != nil {
+			fmt.Fprintln(os.Stderr, ui.FormatError(fmt.Sprintf("Error pushing branch: %v", err)))
+			os.Exit(1)
+		}
+		if err := openInBrowser(prURL); err != nil {
+			fmt.Fprintln(os.Stderr, ui.FormatError(fmt.Sprintf("Error opening browser: %v", err)))
+			os.Exit(1)
+		}
+		fmt.Println(ui.FormatSuccess("Opened PR creation page in browser!"))
+	case copyText:
+		if err := copyToClipboard(description); err != nil {
+			fmt.Fprintln(os.Stderr, ui.FormatError(fmt.Sprintf("Error copying to clipboard: %v", err)))
+			os.Exit(1)
+		}
+		if auto {
+			fmt.Println(ui.FormatInfo("No GitHub remote found. PR description copied to clipboard!"))
+		} else {
+			fmt.Println(ui.FormatInfo("PR description copied to clipboard!"))
+		}
+	}
+}
+
 func runCherrypick(args []string) {
 	fs := flag.NewFlagSet("cherrypick", flag.ExitOnError)
 	staging := fs.String("staging", "", "Staging branch to search for commits (required)")
@@ -633,8 +701,8 @@ func runCherrypick(args []string) {
 	fs.StringVar(ticket, "t", "", "Ticket ID (shorthand)")
 	base := fs.String("base", "", "Base branch to branch from")
 	fs.StringVar(base, "b", "", "Base branch (shorthand)")
-	yes := fs.Bool("yes", false, "Skip confirmation")
-	fs.BoolVar(yes, "y", false, "Skip confirmation (shorthand)")
+	yes := fs.Bool("yes", false, "Skip prompts: cherry-pick, then push and open the PR")
+	fs.BoolVar(yes, "y", false, "Skip prompts (shorthand)")
 	limit := fs.Int("limit", 0, "Limit the number of commits to search for")
 	fs.IntVar(limit, "l", 0, "Limit the number of commits to search for (shorthand)")
 	_ = fs.Parse(args)
@@ -718,6 +786,11 @@ func runCherrypick(args []string) {
 		os.Exit(1)
 	}
 
+	subjects := make(map[string]string, len(shas))
+	for i, sha := range shas {
+		subjects[sha] = messages[i]
+	}
+
 	var commitsToPick []string
 	if selection == "" {
 		fmt.Println(ui.FormatInfo("No commits selected. Operation cancelled"))
@@ -772,6 +845,12 @@ func runCherrypick(args []string) {
 	}
 
 	fmt.Println(ui.FormatSuccess(fmt.Sprintf("Successfully created %s and cherry-picked %d commits!", prodBranch, len(commitsToPick))))
+
+	pickedSubjects := make([]string, len(commitsToPick))
+	for i, sha := range commitsToPick {
+		pickedSubjects[i] = subjects[sha]
+	}
+	offerCherrypickPR(baseBranch, prodBranch, cherrypick.BuildPRDescription(commitsToPick, pickedSubjects), *yes)
 }
 
 func promptBranchType(types map[string]string, defaultType string) string {
