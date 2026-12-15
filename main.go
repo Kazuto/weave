@@ -821,6 +821,9 @@ func runCherrypick(args []string) {
 		return
 	}
 
+	// The picker lists commits newest first; they have to be applied oldest first.
+	commitsToPick = cherrypick.InApplyOrder(shas, commitsToPick)
+
 	fmt.Println(ui.FormatInfo(fmt.Sprintf("Selected %d commit(s) to cherry-pick", len(commitsToPick))))
 
 	prodBranch := fmt.Sprintf("%s-prod", ticketID)
