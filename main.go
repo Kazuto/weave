@@ -234,6 +234,14 @@ func runCommit(args []string) {
 	fmt.Println(message)
 	fmt.Println(strings.Repeat("─", 60) + "\n")
 
+	if err := generator.Validate(message); err != nil {
+		if *autoCommit {
+			fmt.Fprintln(os.Stderr, ui.FormatError(fmt.Sprintf("Not committing: %v", err)))
+			os.Exit(1)
+		}
+		fmt.Println(ui.FormatWarning(err.Error()))
+	}
+
 	if *autoCommit {
 		if err := commit.Commit(message); err != nil {
 			fmt.Fprintf(os.Stderr, "Error committing: %v\n", err)
