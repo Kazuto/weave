@@ -2,6 +2,7 @@ package commit
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Kazuto/weave/pkg/config"
@@ -52,10 +53,7 @@ func (g *Generator) CheckModel() bool {
 }
 
 func (g *Generator) Generate(diff string, files []string) (string, error) {
-	maxDiff := g.llmConfig.MaxDiff
-	if maxDiff > 0 && len(diff) > maxDiff {
-		diff = diff[:maxDiff]
-	}
+	diff = llm.TruncateDiff(diff, g.llmConfig.MaxDiff)
 
 	// Get recent commits for context
 	recentCommits, _ := GetRecentCommitsFromBranch(g.config.ReferenceCommits, g.config.ReferenceBranch)
@@ -90,6 +88,45 @@ func (g *Generator) buildPrompt(diff string, files []string, recentCommits []str
 
 func (g *Generator) cleanResponse(response string) string {
 	msg := strings.TrimSpace(response)
+
+	// Unwrap a reply the model put in a ``` code block.
+	if strings.HasPrefix(msg, "```") && strings.HasSuffix(msg, "```") && len(msg) > 6 {
+		msg = strings.TrimSuffix(msg, "```")
+		if i := strings.IndexByte(msg, '\n'); i >= 0 {
+			msg = msg[i+1:]
+		} else {
+			msg = strings.TrimPrefix(msg, "```")
+		}
+		msg = strings.TrimSpace(msg)
+	}
+
 	msg = strings.Trim(msg, `"'`)
 	return msg
+}
+
+// Validate reports an error when the first line of message is not a
+// Conventional Commits header, "type(scope): description", whose type is one
+// of the configured types. It catches replies such as "No diff provided" or
+// an explanation from the model before they are committed.
+func (g *Generator) Validate(message string) error {
+	header, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
+	header = strings.TrimSpace(header)
+
+	typePattern := `[a-zA-Z]+`
+	if len(g.config.Types) > 0 {
+		quoted := make([]string, len(g.config.Types))
+		for i, t := range g.config.Types {
+			quoted[i] = regexp.QuoteMeta(t)
+		}
+		typePattern = strings.Join(quoted, "|")
+	}
+
+	re := regexp.MustCompile(`^(?:` + typePattern + `)(?:\([^()]+\))?!?: \S`)
+	if !re.MatchString(header) {
+		if len(header) > 100 {
+			header = header[:100] + "…"
+		}
+		return fmt.Errorf("the model's reply is not a commit message of the form type(scope): description: %q", header)
+	}
+	return nil
 }
