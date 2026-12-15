@@ -44,10 +44,7 @@ func (g *Generator) CheckModel() bool {
 }
 
 func (g *Generator) Generate(ctx PRContext) (string, error) {
-	maxDiff := g.llmConfig.MaxDiff
-	if maxDiff > 0 && len(ctx.Diff) > maxDiff {
-		ctx.Diff = ctx.Diff[:maxDiff]
-	}
+	ctx.Diff = llm.TruncateDiff(ctx.Diff, g.llmConfig.MaxDiff)
 
 	prompt := g.buildPrompt(ctx)
 

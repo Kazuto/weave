@@ -163,3 +163,52 @@ func TestUpdateSourceBranchRejectsInvalidRef(t *testing.T) {
 		}
 	}
 }
+
+// TestCherryPickDependentCommits picks commits where each one builds on the previous, which only
+// applies cleanly oldest first.
+func TestCherryPickDependentCommits(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	dir := t.TempDir()
+	runGit(t, dir, "init", "--initial-branch", "main")
+	commitFile(t, dir, "base.txt")
+	runGit(t, dir, "checkout", "-b", "staging")
+
+	file := filepath.Join(dir, "feature.txt")
+	for _, content := range []string{"one\n", "one\ntwo\n", "one\ntwo\nthree\n"} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, dir, "add", "feature.txt")
+		runGit(t, dir, "commit", "-m", "feature: "+content)
+	}
+
+	t.Chdir(dir)
+
+	shas, _, err := GetCommitsBetween("main", "staging", 0)
+	if err != nil {
+		t.Fatalf("GetCommitsBetween() error = %v", err)
+	}
+	if len(shas) != 3 {
+		t.Fatalf("GetCommitsBetween() returned %d commits, want 3", len(shas))
+	}
+
+	runGit(t, dir, "checkout", "-b", "prod", "main")
+	if err := CherryPickCommits(InApplyOrder(shas, shas)); err != nil {
+		runGit(t, dir, "cherry-pick", "--abort")
+		t.Fatalf("CherryPickCommits() error = %v", err)
+	}
+
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "one\ntwo\nthree\n" {
+		t.Errorf("feature.txt = %q, want the staging content", got)
+	}
+}

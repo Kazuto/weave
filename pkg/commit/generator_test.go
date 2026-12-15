@@ -85,6 +85,14 @@ func TestGenerator_cleanResponse(t *testing.T) {
 			input:    "\n\nfeat(api): add endpoint\n\n",
 			expected: "feat(api): add endpoint",
 		},
+		{
+			input:    "```\nfeat(api): add endpoint\n\n- Add GET /items\n```",
+			expected: "feat(api): add endpoint\n\n- Add GET /items",
+		},
+		{
+			input:    "```text\nfeat(api): add endpoint\n```",
+			expected: "feat(api): add endpoint",
+		},
 	}
 
 	for _, tt := range tests {
@@ -125,5 +133,46 @@ func TestNewGenerator(t *testing.T) {
 
 	if len(g.config.Types) != 2 {
 		t.Errorf("Expected 2 types, got %d", len(g.config.Types))
+	}
+}
+
+func TestGenerator_Validate(t *testing.T) {
+	cfg := config.CommitConfig{
+		Types: []string{"feat", "fix", "test"},
+	}
+	llmCfg := config.LLMConfig{
+		Provider: "ollama",
+		Ollama:   config.OllamaConfig{},
+	}
+
+	g, err := NewGenerator(cfg, llmCfg)
+	if err != nil {
+		t.Fatalf("NewGenerator() error = %v", err)
+	}
+
+	valid := []string{
+		"feat(API): Add endpoint",
+		"test(CAD-1889): Cover slot options\n\n- Add cases for overrides",
+		"fix: Handle empty input",
+		"feat(Core)!: Drop the old config format",
+	}
+	for _, msg := range valid {
+		if err := g.Validate(msg); err != nil {
+			t.Errorf("Validate(%q) = %v, want nil", msg, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"No diff provided",
+		"No diff provided\n\nThe supplied diff appears to be truncated",
+		"chore(Deps): Bump versions", // not a configured type
+		"feat(API):Add endpoint",     // no space after the colon
+		"Here is the commit message:\nfeat(API): Add endpoint",
+	}
+	for _, msg := range invalid {
+		if err := g.Validate(msg); err == nil {
+			t.Errorf("Validate(%q) = nil, want an error", msg)
+		}
 	}
 }
