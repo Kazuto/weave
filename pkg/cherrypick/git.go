@@ -128,6 +128,22 @@ func CherryPickCommits(commits []string) error {
 	return nil
 }
 
+// PushBranch pushes the branch to origin and sets it as the upstream, so a PR can be opened for it.
+func PushBranch(branch string) error {
+	if err := validateRef(branch); err != nil {
+		return err
+	}
+
+	cmd := exec.Command("git", "push", "-u", "origin", branch) // #nosec G204 -- branch is validated above
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to push %s to origin: %w", branch, err)
+	}
+
+	return nil
+}
+
 // DetectBaseBranch tries to find a common production branch.
 func DetectBaseBranch() string {
 	branches := []string{"main", "master", "prod"}

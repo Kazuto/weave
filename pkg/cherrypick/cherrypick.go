@@ -123,8 +123,7 @@ func GetCommitsWithMessages(stagingBranch, ticketID string) ([]string, []string,
 		}
 	}
 
-	// No need to reverse; git log is newest to oldest by default.
-	// We remove the reversal loop to maintain newest-to-oldest order.
+	// Newest first, as git log lists them. Use InApplyOrder before cherry-picking.
 	return shas, messages, nil
 }
 
@@ -137,8 +136,10 @@ func GetCommitsBetween(baseBranch, stagingBranch string, limit int) ([]string, [
 		return nil, nil, err
 	}
 
-	// git log baseBranch...stagingBranch --cherry-pick --right-only --no-merges --format="%H|%s"
-	args := []string{"log", fmt.Sprintf("%s...%s", baseBranch, stagingBranch), "--cherry-pick", "--right-only", "--no-merges", "--format=%H|%s"}
+	// --topo-order guarantees children are listed before their parents, so the reversed list is a
+	// valid order to apply them in even when commit dates are out of order.
+	// git log baseBranch...stagingBranch --cherry-pick --right-only --no-merges --topo-order --format="%H|%s"
+	args := []string{"log", fmt.Sprintf("%s...%s", baseBranch, stagingBranch), "--cherry-pick", "--right-only", "--no-merges", "--topo-order", "--format=%H|%s"}
 	if limit > 0 {
 		args = append(args, "-n", strconv.Itoa(limit))
 	}
@@ -162,7 +163,26 @@ func GetCommitsBetween(baseBranch, stagingBranch string, limit int) ([]string, [
 		}
 	}
 
-	// No need to reverse; git log is newest to oldest by default.
-	// We remove the reversal loop to maintain newest-to-oldest order.
+	// Newest first, as git log lists them. Use InApplyOrder before cherry-picking.
 	return shas, messages, nil
+}
+
+// InApplyOrder returns the picked SHAs in the order they have to be cherry-picked: oldest first.
+// all is the newest-first list from GetCommitsBetween, picked any subset of it in any order.
+// Applying newest first would make later commits land before the ones they build on.
+func InApplyOrder(all, picked []string) []string {
+	want := make(map[string]bool, len(picked))
+	for _, sha := range picked {
+		want[sha] = true
+	}
+
+	ordered := make([]string, 0, len(picked))
+	for i := len(all) - 1; i >= 0; i-- {
+		if want[all[i]] {
+			ordered = append(ordered, all[i])
+			delete(want, all[i])
+		}
+	}
+
+	return ordered
 }
